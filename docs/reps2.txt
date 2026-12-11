@@ -1,0 +1,481 @@
+M42 PIPELINE — CLARIFYING QUESTIONS & INSPECTION RESULTS
+==========================================================
+Generated: 2025-12-11 | Device: OPPO CPH2773 (aarch64) Termux non-root
+Target: /storage/emulated/0/Download/reps2.txt
+
+====================================================================
+CRITICAL DESIGN QUESTIONS (MUST ANSWER BEFORE PATCHING)
+====================================================================
+
+Q1. Draper/Common sky centers — registration.json has center_xi_eta: [0,0]
+    (failed solves, Tier C, RMS ~210-240"). What should their hold centers be?
+    A) Force to Trapezium (ξ≈-110, η≈-84) like Hubble
+    B) Force to Theta1 Ori C (config.json anchor: RA=83.818583, Dec=-5.389667)
+    C) Keep current image-centers but add snap-to-common-target at transitions
+
+Q2. Transition durations — config.json: dissolve_s=2.5, zoom_out_s=8.0.
+    Render script uses per-epoch trans_s=1.5. Which wins?
+    A) Use config.json values globally (2.5s cross-dissolve, 8s Roman zoom-out)
+    B) Keep per-epoch trans_s but extend Roman to 8s zoom-out
+
+Q3. Photometric normalization — independent LUTs cause blown cores (Spitzer)
+    and color breaks. Approach?
+    A) Global master LUT from Hubble (reference plate), apply to all
+    B) Histogram-match each plate to Hubble in log-space (asinh-preserving)
+    C) Per-plate LUTs + exposure keyframes at transition boundaries
+
+Q4. Spitzer hold center — currently (307, -544), Orion Bar at bottom edge.
+    Spitzer→JWST pans 160" in 1.5s.
+    A) Shift Spitzer hold to Orion Bar (ξ≈143, η≈-38) → zoom-only transition
+    B) Keep center, lengthen transition to 3-4s for smooth pan
+    C) Accept pan, but pin Theta² Ori A throughout (already in jitter audit)
+
+Q5. HUD/A9 spec — no labels.json found. Need exact content for:
+    object title, era dots, scale bar (arcmin), end card (manifest credits).
+    A) You provide labels.json with all strings/timing
+    B) I infer from config.json + manifest.json and you confirm
+    C) Minimal unboxed lower-third only (object title + era + scale bar), defer end card
+
+Q6. JWST→Roman dark dip — linear cross-dissolve drops luminance. Fix?
+    A) Luminance-matched cross-fade (normalize mean Y per plate at transition frames)
+    B) Add 0.5s "through-black" with fade-in/fade-out (cinematic)
+    C) Global photometry (Q3) eliminates most of it
+
+====================================================================
+INSPECTION COMMAND OUTPUTS
+====================================================================
+
+=== COMMAND 1: Registration centers vs EPOCHS centers ===
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+    with open('~/m42/registration.json') as f: reg=json.load(f)
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '~/m42/registration.json'
+
+=== COMMAND 2: EPOCHS centers in render script ===
+        "center": (2.31, 42.70),
+        "fov_start": 640.0,
+        "fov_end": 580.0,
+--
+        "center": (16.29, -39.03),
+        "fov_start": 560.0,
+        "fov_end": 500.0,
+--
+        "center": (-110.05, -84.43),
+        "fov_start": 400.0,
+        "fov_end": 330.0,
+--
+        "center": (307.17, -543.92),
+        "fov_start": 500.0,
+        "fov_end": 430.0,
+--
+        "center": (109.36, -55.66),
+        "fov_start": 135.0,
+        "fov_end": 108.0,
+--
+
+=== COMMAND 3: Transition sky-path vectors ===
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+    with open('~/m42/04_render_video.py') as f: code=f.read()
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '~/m42/04_render_video.py'
+
+=== COMMAND 4: Config.json timeline parameters ===
+{
+    "target": {
+        "name": "The Orion Nebula (M42)",
+        "star_anchor": "Theta1 Ori C",
+        "ra_deg": 83.818583,
+        "dec_deg": -5.389667
+    },
+    "memory_budget_fraction": 0.25,
+    "video": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+    },
+    "timeline": {
+        "fade_in_s": 1.0,
+        "draper_hold_s": 3.5,
+        "dissolve_s": 2.5,
+        "standard_hold_s": 2.0,
+        "jwst_extra_hold_s": 2.5,
+        "zoom_out_s": 8.0,
+        "roman_hold_s": 3.5,
+        "fade_out_s": 1.0,
+        "end_card_s": 2.0
+    },
+    "user_agent": "M42TimelinePipeline/1.0 (Termux-aarch64; astronomical-education)"
+}
+
+=== COMMAND 5: labels.json check + manifest.json ===
+labels.json NOT FOUND
+{
+    "avail_ram_mb": 916.9,
+    "ram_budget_mb": 229.2,
+    "plates": {
+        "draper": {
+            "status": "OK",
+            "local_copy": "/data/data/com.termux/files/home/m42/manual/draper.jpg",
+            "source": "/storage/emulated/0/Download/timeline-task/Orion_nebula,_Henry_Draper,_1882.jpg",
+            "sha256": "d5b8567c3c7bf4aa596c6b9031b3c2d49bbf0c06b89759253a6d242460a324e4",
+            "size_mb": 0.15,
+            "format": "JPEG",
+            "width": 640,
+            "height": 720,
+            "channels": 1,
+            "bit_depth": 8,
+            "commons_meta": {
+                "found": true,
+                "title": "File:Orion nebula, Henry Draper, 1882.jpg",
+                "url": "https://upload.wikimedia.org/wikipedia/commons/7/71/Orion_nebula%2C_Henry_Draper%2C_1882.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+                "descriptionurl": "https://commons.wikimedia.org/wiki/File:Orion_nebula,_Henry_Draper,_1882.jpg",
+                "width": 640,
+                "height": 720,
+                "size": 158841,
+                "sha1": "535c83f489c55b6fe3d699df81a5b66cf851b640",
+                "date_original": "1882",
+                "date_time": "2016-07-16 20:01:23",
+                "artist": "Henry Draper",
+                "credit": "http://imgur.com/3jga7",
+                "license": "Public domain",
+                "description": "Photograph of the Nebula in Orion. Taken by Professor Henry Draper in 1882. http://articles.adsabs.harvard.edu/full/1882MNRAS..42..367D"
+            },
+            "avm": {},
+            "wcs": {
+                "has_wcs": false,
+                "source": null,
+                "arcsec_per_px": null,
+                "fov_arcmin": null,
+                "rotation_deg": null,
+                "center_ra_deg": null,
+                "center_dec_deg": null,
+                "footprint_deg": null,
+                "contains_theta1_ori_c": null
+            },
+            "credit": "http://imgur.com/3jga7",
+            "license": "Public domain",
+            "memory_plan": {
+                "decoded_mb": 0.4,
+                "budget_mb": 218.6,
+                "strategy": "direct_load"
+            }
+        },
+        "common": {
+            "status": "OK",
+            "local_copy": "/data/data/com.termux/files/home/m42/manual/common.jpg",
+            "source": "/storage/emulated/0/Download/timeline-task/Orion-Nebula_A_A_Common.jpg",
+            "sha256": "83e4496e2c3bc6c5a1cfa91d04abdd2b733a0f25f5b318a28ef7be2eb200b936",
+            "size_mb": 0.25,
+            "format": "JPEG",
+            "width": 1056,
+            "height": 800,
+
+=== COMMAND 6: LUT parameters per grade ===
+def compute_photometry_lut(mip_meta, grade_mode):
+    # Use a mid-level mip for photometry sampling (faster, representative)
+    mid_idx = len(mip_meta["levels"]) // 2
+    lv = mip_meta["levels"][mid_idx]
+    arr = np.load(lv["file"], mmap_mode="r")
+    step = max(1, min(arr.shape[0], arr.shape[1]) // 512)
+    sample = np.asarray(arr[::step, ::step, :], dtype=np.float32) / 255.0
+    del arr
+
+    luma = 0.299 * sample[:, :, 0] + 0.587 * sample[:, :, 1] + 0.114 * sample[:, :, 2]
+    nz = luma[luma > 0.005]
+    if nz.size < 64:
+        nz = luma.ravel()
+    lo = float(np.percentile(nz, 2.0))
+    hi = float(np.percentile(nz, 99.6))
+    if hi <= lo + 1e-4:
+        lo, hi = 0.0, 1.0
+
+    x = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+    xn = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    k = 3.2 if grade_mode.startswith("plate") else 2.4
+    stretched = np.clip(np.arcsinh(k * xn) / math.asinh(k), 0.0, 1.0)
+
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    if grade_mode == "plate_sepia":
+        lut[:, 0] = np.clip((stretched ** 0.96) * 246.0 + 6.0, 0, 255).astype(np.uint8)
+        lut[:, 1] = np.clip((stretched ** 1.02) * 228.0 + 4.0, 0, 255).astype(np.uint8)
+        lut[:, 2] = np.clip((stretched ** 1.12) * 196.0 + 3.0, 0, 255).astype(np.uint8)
+    elif grade_mode == "plate_silver":
+        lut[:, 0] = np.clip((stretched ** 0.98) * 242.0 + 5.0, 0, 255).astype(np.uint8)
+        lut[:, 1] = np.clip((stretched ** 1.00) * 240.0 + 5.0, 0, 255).astype(np.uint8)
+        lut[:, 2] = np.clip((stretched ** 1.03) * 234.0 + 6.0, 0, 255).astype(np.uint8)
+    elif grade_mode == "modern_ir":
+        lut[:, 0] = np.clip((stretched ** 0.95) * 252.0 + 3.0, 0, 255).astype(np.uint8)
+        lut[:, 1] = np.clip((stretched ** 1.00) * 248.0 + 3.0, 0, 255).astype(np.uint8)
+        lut[:, 2] = np.clip((stretched ** 1.04) * 245.0 + 3.0, 0, 255).astype(np.uint8)
+
+=== COMMAND 7: HUD overlay construction ===
+def prebuild_hud_overlays(out_w, out_h, reg_plates):
+    scale = out_h / 1080.0
+    f_year = get_font(max(14, int(round(44 * scale))), bold=True)
+    f_title = get_font(max(11, int(round(21 * scale))), bold=True)
+    f_sub = get_font(max(10, int(round(16 * scale))), bold=False)
+    f_meta = get_font(max(9, int(round(14 * scale))), bold=False)
+
+    overlays = []
+    for ep in EPOCHS:
+        pid = ep["id"]
+        nat_sc = reg_plates[pid]["native_arcsec_per_px"]
+        fov_min = ep["fov_end"] / 60.0
+        canvas = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+
+        pad_x = int(round(48 * scale))
+        pad_y = int(round(44 * scale))
+        box_w = int(round(760 * scale))
+        box_h = int(round(146 * scale))
+        y0 = out_h - pad_y - box_h
+        x0 = pad_x
+
+        draw.rounded_rectangle(
+            [x0, y0, x0 + box_w, y0 + box_h],
+            radius=int(round(10 * scale)),
+            fill=(8, 10, 16, 175),
+            outline=(140, 170, 210, 95),
+            width=max(1, int(round(1.5 * scale))),
+        )
+        accent_x = x0 + int(round(16 * scale))
+        draw.rectangle(
+            [accent_x, y0 + int(round(18 * scale)), accent_x + max(2, int(round(4 * scale))), y0 + box_h - int(round(18 * scale))],
+            fill=(110, 195, 255, 230),
+        )
+        tx = accent_x + int(round(16 * scale))
+        draw.text((tx, y0 + int(round(12 * scale))), ep["year"], fill=(255, 255, 255, 250), font=f_year)
+        year_w = int(round(135 * scale))
+        draw.text((tx + year_w, y0 + int(round(16 * scale))), ep["title"], fill=(165, 215, 255, 250), font=f_title)
+        draw.text((tx + year_w, y0 + int(round(44 * scale))), ep["subtitle"], fill=(225, 230, 240, 235), font=f_sub)
+        meta_line = f"{ep['band']}   |   NATIVE: {nat_sc:.4f}\"/px   |   FOV: {fov_min:.2f}'"
+        draw.text((tx, y0 + int(round(98 * scale))), meta_line, fill=(170, 185, 205, 220), font=f_meta)
+
+        rgba = np.asarray(canvas, dtype=np.uint8)
+        rgb = rgba[:, :, :3].astype(np.float32)
+        alpha = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
+        overlays.append((rgb, alpha))
+    return overlays
+
+
+def load_assets(out_w, out_h):
+    reg_path = os.path.join(BASE_DIR, "registration.json")
+    if not os.path.exists(reg_path):
+        reg_path = os.path.join(BASE_DIR, "work", "registration.json")
+    with open(reg_path) as f:
+        reg = json.load(f)
+
+
+=== COMMAND 8: Star positions on each plate (Theta² Ori A) ===
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+    with open('~/m42/registration.json') as f: reg=json.load(f)
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '~/m42/registration.json'
+
+=== COMMAND 9: Roman footprint coverage at FOV=1140 ===
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+    with open('~/m42/registration.json') as f: reg=json.load(f)
+         ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '~/m42/registration.json'
+
+=== COMMAND 8 (FIXED): Star positions on each plate (Theta² Ori A) ===
+draper: Theta2 Ori A at (216.1,382.6) px  in_frame=True  img=(640x720)
+common: Theta2 Ori A at (421.2,398.3) px  in_frame=True  img=(1056x800)
+hubble: Theta2 Ori A at (6527.1,8514.9) px  in_frame=True  img=(18000x18000)
+spitzer: Theta2 Ori A at (363.7,1351.8) px  in_frame=True  img=(1024x1908)
+jwst: Theta2 Ori A at (2589.2,3357.1) px  in_frame=True  img=(4049x4500)
+roman: Theta2 Ori A at (5455.5,357.8) px  in_frame=True  img=(6695x7000)
+
+=== COMMAND 9 (FIXED): Roman footprint coverage at FOV=1140 ===
+roman footprint (xi,eta):
+  -953.3, 841.2
+  318.2, -324.5
+  1505.2, 977.8
+  263.5, 2091.1
+  FOV=1140 corners in pix: [1817.42213696 5066.22230596 8041.21489619 4831.81576896], [  229.04783959  3244.46152517   -41.19534441 -2964.06079597]
+  img=(6695x7000)  all_in=False
+
+=== COMMAND 1 (FIXED): Registration centers vs EPOCHS centers ===
+draper: center_xi_eta=[0.0, 0.0] native=1.5331 tier=Tier C (artistic registration) rms_arcsec=211.47
+common: center_xi_eta=[0.0, 0.0] native=1.1923 tier=Tier C (artistic registration) rms_arcsec=239.41
+hubble: center_xi_eta=[-110.05179577097402, -84.4273905609048] native=0.10113 tier=Tier A rms_arcsec=1.383
+spitzer: center_xi_eta=[307.1688155157948, -543.9208665937298] native=1.05423 tier=Tier B rms_arcsec=1.999
+jwst: center_xi_eta=[109.36206359581004, -55.65999945069265] native=0.03082 tier=Tier A (AVM+2star) rms_arcsec=0.0
+roman: center_xi_eta=[290.2201495754586, 910.298415322882] native=0.25722 tier=Tier B rms_arcsec=2.234
+
+=== COMMAND 3 (FIXED): Transition sky-path vectors ===
+  File "<string>", line 4
+    exec(code.split('EPOCHS')[1().split(']')[0]+']')
+                                                   ^
+SyntaxError: closing parenthesis ')' does not match opening parenthesis '['
+
+=== COMMAND 4 (FIXED): Config.json timeline parameters ===
+{
+    "target": {
+        "name": "The Orion Nebula (M42)",
+        "star_anchor": "Theta1 Ori C",
+        "ra_deg": 83.818583,
+        "dec_deg": -5.389667
+    },
+    "memory_budget_fraction": 0.25,
+    "video": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+    },
+    "timeline": {
+        "fade_in_s": 1.0,
+        "draper_hold_s": 3.5,
+        "dissolve_s": 2.5,
+        "standard_hold_s": 2.0,
+        "jwst_extra_hold_s": 2.5,
+        "zoom_out_s": 8.0,
+        "roman_hold_s": 3.5,
+        "fade_out_s": 1.0,
+        "end_card_s": 2.0
+    },
+    "user_agent": "M42TimelinePipeline/1.0 (Termux-aarch64; astronomical-education)"
+}
+
+=== COMMAND 5 (FIXED): labels.json check + manifest.json ===
+labels.json NOT FOUND
+{
+    "avail_ram_mb": 916.9,
+    "ram_budget_mb": 229.2,
+    "plates": {
+        "draper": {
+            "status": "OK",
+            "local_copy": "/data/data/com.termux/files/home/m42/manual/draper.jpg",
+            "source": "/storage/emulated/0/Download/timeline-task/Orion_nebula,_Henry_Draper,_1882.jpg",
+            "sha256": "d5b8567c3c7bf4aa596c6b9031b3c2d49bbf0c06b89759253a6d242460a324e4",
+            "size_mb": 0.15,
+            "format": "JPEG",
+            "width": 640,
+            "height": 720,
+            "channels": 1,
+            "bit_depth": 8,
+            "commons_meta": {
+                "found": true,
+                "title": "File:Orion nebula, Henry Draper, 1882.jpg",
+                "url": "https://upload.wikimedia.org/wikipedia/commons/7/71/Orion_nebula%2C_Henry_Draper%2C_1882.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+                "descriptionurl": "https://commons.wikimedia.org/wiki/File:Orion_nebula,_Henry_Draper,_1882.jpg",
+                "width": 640,
+                "height": 720,
+                "size": 158841,
+                "sha1": "535c83f489c55b6fe3d699df81a5b66cf851b640",
+                "date_original": "1882",
+                "date_time": "2016-07-16 20:01:23",
+                "artist": "Henry Draper",
+                "credit": "http://imgur.com/3jga7",
+                "license": "Public domain",
+                "description": "Photograph of the Nebula in Orion. Taken by Professor Henry Draper in 1882. http://articles.adsabs.harvard.edu/full/1882MNRAS..42..367D"
+            },
+            "avm": {},
+            "wcs": {
+                "has_wcs": false,
+                "source": null,
+                "arcsec_per_px": null,
+                "fov_arcmin": null,
+                "rotation_deg": null,
+                "center_ra_deg": null,
+                "center_dec_deg": null,
+                "footprint_deg": null,
+                "contains_theta1_ori_c": null
+            },
+            "credit": "http://imgur.com/3jga7",
+            "license": "Public domain",
+            "memory_plan": {
+                "decoded_mb": 0.4,
+                "budget_mb": 218.6,
+                "strategy": "direct_load"
+            }
+        },
+        "common": {
+            "status": "OK",
+            "local_copy": "/data/data/com.termux/files/home/m42/manual/common.jpg",
+            "source": "/storage/emulated/0/Download/timeline-task/Orion-Nebula_A_A_Common.jpg",
+            "sha256": "83e4496e2c3bc6c5a1cfa91d04abdd2b733a0f25f5b318a28ef7be2eb200b936",
+            "size_mb": 0.25,
+            "format": "JPEG",
+            "width": 1056,
+            "height": 800,
+
+=== COMMAND 3 (RE-FIXED): Transition sky-path vectors ===
+Traceback (most recent call last):
+  File "<string>", line 4, in <module>
+    exec(code.split('EPOCHS')[1].split(']')[0]+']')
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<string>", line 1
+    = [
+IndentationError: unexpected indent
+=== COMMAND 3 (CLEAN): Transition sky-path vectors ===
+draper->common: dξ=14.0 dη=-81.7 ΔFOV=-20.0 trans_s=1.5
+common->hubble: dξ=-126.3 dη=-45.4 ΔFOV=-100.0 trans_s=1.5
+hubble->spitzer: dξ=417.2 dη=-459.5 ΔFOV=170.0 trans_s=1.5
+spitzer->jwst: dξ=-197.8 dη=488.3 ΔFOV=-295.0 trans_s=1.5
+jwst->roman: dξ=180.9 dη=966.0 ΔFOV=772.0 trans_s=1.8
+=== COMMAND 1 (CLEAN): Registration centers ===
+draper: center_xi_eta=[0.0, 0.0] native=1.5331 tier=Tier C (artistic registration) rms_arcsec=211.47
+common: center_xi_eta=[0.0, 0.0] native=1.1923 tier=Tier C (artistic registration) rms_arcsec=239.41
+hubble: center_xi_eta=[-110.05179577097402, -84.4273905609048] native=0.10113 tier=Tier A rms_arcsec=1.383
+spitzer: center_xi_eta=[307.1688155157948, -543.9208665937298] native=1.05423 tier=Tier B rms_arcsec=1.999
+jwst: center_xi_eta=[109.36206359581004, -55.65999945069265] native=0.03082 tier=Tier A (AVM+2star) rms_arcsec=0.0
+roman: center_xi_eta=[290.2201495754586, 910.298415322882] native=0.25722 tier=Tier B rms_arcsec=2.234
+
+=== COMMAND 4 (CLEAN): Config.json ===
+{
+  "target": {
+    "name": "The Orion Nebula (M42)",
+    "star_anchor": "Theta1 Ori C",
+    "ra_deg": 83.818583,
+    "dec_deg": -5.389667
+  },
+  "memory_budget_fraction": 0.25,
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  },
+  "timeline": {
+    "fade_in_s": 1.0,
+    "draper_hold_s": 3.5,
+    "dissolve_s": 2.5,
+    "standard_hold_s": 2.0,
+    "jwst_extra_hold_s": 2.5,
+    "zoom_out_s": 8.0,
+    "roman_hold_s": 3.5,
+    "fade_out_s": 1.0,
+    "end_card_s": 2.0
+  },
+  "user_agent": "M42TimelinePipeline/1.0 (Termux-aarch64; astronomical-education)"
+}
+
+=== COMMAND 5 (CLEAN): labels.json + manifest.json ===
+labels.json NOT FOUND
+
+--- avail_ram_mb ---
+916.9
+
+--- ram_budget_mb ---
+229.2
+
+--- plates ---
+{
+  "draper": {
+    "status": "OK",
+    "local_copy": "/data/data/com.termux/files/home/m42/manual/draper.jpg",
+    "source": "/storage/emulated/0/Download/timeline-task/Orion_nebula,_Henry_Draper,_1882.jpg",
+    "sha256": "d5b8567c3c7bf4aa596c6b9031b3c2d49bbf0c06b89759253a6d242460a324e4",
+    "size_mb": 0.15,
+    "format": "JPEG",
+    "width": 640,
+    "height": 720,
+    "channels": 1,
+    "bit_depth": 8,
+    "commons_meta": {
+      "found": true,
+      "title": "File:Orion nebula, Henry Draper

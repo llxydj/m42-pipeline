@@ -1,0 +1,237 @@
+M42 TIMELINE PIPELINE — SENIOR ENGINEER DIAGNOSTIC REPORT
+==========================================================
+Generated: 2025-12-11 | Target: /storage/emulated/0/Download/reps.txt
+Device: Android CPH2773 (aarch64) | Termux | Non-root | No GUI
+Pipeline: ~/m42/04_render_video.py → M42_Through_Time_1080p60.mp4 (43.3s, 2598 frames)
+
+--------------------------------------------------------------------
+EXECUTIVE SUMMARY
+--------------------------------------------------------------------
+The rendered MP4 exhibits five classes of defects rooted in three upstream
+failures:
+
+1. REGISTRATION FAILURE (Draper & Common): registration.json shows
+   `center_xi_eta: [0.0, 0.0]` for both plates — the solver never converged.
+   The EPOCHS centers in 04_render_video.py were back-calculated from H·center_px
+   but do not represent the true plate centers. Result: every transition into/
+   out of these plates jumps to wrong sky coordinates.
+
+2. NO CROSS-PLATE PHOTOMETRIC NORMALIZATION: Each plate gets an independent
+   asinh LUT computed from its own mid-mip histogram. Spitzer (IR) and Hubble
+   (visible) have wildly different dynamic ranges → blown cores, color breaks.
+
+3. HUD IMPLEMENTATION MISMATCH: Code renders a boxed lower-third with
+   NATIVE/FOV metadata; spec calls for unboxed minimal text over subtle gradient
+   + missing A9 elements (object title, era dots, scale bar, end card).
+
+--------------------------------------------------------------------
+DETAILED ROOT-CAUSE ANALYSIS PER OBSERVED DEFECT
+--------------------------------------------------------------------
+
+1. FRAMING/SCALE/ALIGNMENT JUMPS AT TRANSITIONS
+------------------------------------------------
+Observed:
+  • Draper→Common (~00:05.3–00:06.7): sharp zoom/pan into bright core
+  • Common→Hubble (~00:12.7–00:13.3): shift through blown-out area
+  • Hubble→Spitzer (~00:20.0–00:20.7): abrupt framing jump + color shift
+  • Spitzer→JWST (~00:26.7–00:28.0): pan into Orion Bar, features not locked
+
+Root Causes:
+  A) Draper & Common have `center_xi_eta: [0.0, 0.0]` in registration.json
+     (Tier C "artistic registration" with RMS ~200 px / 210–240″). The
+     registration solver failed. The EPOCHS centers (2.31,42.70) and (16.29,-39.03)
+     were computed as H·(w/2,h/2) — i.e. the *image center*, not the *sky center*
+     of the nebula. They are arbitrary offsets.
+
+  B) Transition logic in `build_timeline()` linearly interpolates (cx,cy,fov)
+     in sky coordinates (ξ,η). When start/end centers are wrong, the camera
+     flies through empty sky between plates. Features don't stay locked because
+     the interpolation path doesn't pass through a common reference point.
+
+  C) Hubble→Spitzer and Spitzer→JWST involve genuine large sky excursions
+     (Δξ,Δη ≈ 400–500″). A 1.5s cross-dissolve at 60fps = 90 frames is too
+     short for such a pan+zoom; the camera moves ~5″/frame → visible drift.
+
+  D) Spitzer's `center_xi_eta = (307.17, -543.92)` puts its frame center far
+     south of the Trapezium. The Orion Bar (ξ≈143, η≈-38) sits at pixel
+     (363,1351) in Spitzer's 1024×1908 image — near the bottom edge. The
+     transition into JWST (centered on Orion Bar at 109,-56) therefore pans
+     from bottom-edge to center-frame.
+
+2. DARK DIP DURING JWST→ROMAN (~00:35.3)
+-----------------------------------------
+Observed: Frame dims noticeably before Roman brightens at ~00:36.0.
+
+Root Causes:
+  A) `build_timeline()` sets `hud_alpha = 0.0` during all transition frames.
+     The cross-dissolve uses `cv2.addWeighted(img_a, 1-w, img_b, w, 0)`.
+     If JWST (idx_a) and Roman (idx_b) have different mean luminance, the
+     linear blend creates a luminance dip when neither dominates.
+
+  B) Roman's mip level selection: at FOV~1010″, 1920px wide,
+     native_arcsec/px = 0.257 → native_w = 3930 px → nat_per_out = 2.05.
+     `choose_mip_level()` picks scale=2.0 (level 1, 3347×3500). This is
+     slight undersampling (eff=1.02) but acceptable. However, Roman's
+     registration has shear (H[0,1]=0.175, H[1,0]=-0.174) — the warp may
+     introduce vignetting at edges during transition.
+
+  C) No exposure matching between plates. JWST (modern_bal LUT) vs Roman
+     (modern_bal LUT) — same grade but different histogram percentiles.
+
+3. ROMAN SEGMENT APPEARS STATIC (~00:36.6–00:42.7)
+--------------------------------------------------
+Observed: No visible wide-field zoom-out.
+
+Root Causes:
+  A) Roman EPOCH: `fov_start=880, fov_end=1140, hold_s=6.5, trans_s=0.0`.
+     The hold phase uses `quintic_ease` on log(FOV) → should zoom from 880″
+     to 1140″ over 6.5s (390 frames @ 60fps). That's only 1.3× zoom —
+     barely perceptible at 1080p.
+
+  B) Config.json specifies `"zoom_out_s": 8.0` for a dedicated zoom-out
+     phase, but 04_render_video.py doesn't implement it — Roman just holds.
+
+4. CORE OVEREXPOSURE / BRIGHTNESS MISMATCH
+-------------------------------------------
+Observed: Spitzer blown white core right side (~00:21–00:26); Hubble washed-out
+upper-left.
+
+Root Causes:
+  A) `compute_photometry_lut()` samples mid-mip (level // 2) at 512×512 stride.
+     For Hubble (level 3 = 2250²), this captures the Trapezium core which
+     dominates the 99.6th percentile → stretch compresses nebula, blows core.
+
+  B) Independent per-plate LUTs: no common reference flux. Spitzer (IRAC
+     3.6–8μm) sees warm dust bright; Hubble (Hα+visible) sees ionized gas.
+     The 2nd/99.6th percentile stretch maps each plate's dynamic range to
+     0–255 independently → no cross-plate photometric consistency.
+
+  C) Grade modes: `modern_ir` (Spitzer) vs `modern_bal` (Hubble/JWST/Roman)
+     use different k (2.4 vs 3.2) and different output curves → color breaks.
+
+5. HUD / A9 ELEMENTS MISSING OR WRONG STYLE
+--------------------------------------------
+Observed: Dark box with left accent bar, NATIVE/FOV text; missing object title,
+era dots, scale bar, end card.
+
+Root Causes:
+  A) `prebuild_hud_overlays()` builds exactly one overlay per epoch: a
+     rounded-rectangle box (760×146 scaled) with year, title, subtitle,
+     band, native scale, FOV. This matches the *current* code, not the *spec*.
+
+  B) No `config.json` or `labels.json` is read for HUD content. The A9
+     elements (object title "Orion Nebula (M42)", era indicator dots,
+     scale bar in arcminutes, end card with credits) are not implemented.
+
+  C) `prebuild_hud_overlays()` is called once per `encode_video()` with
+     fixed resolution. If preview (960×540) and render (1920×1080) use
+     different overlays, the HUD scales correctly but the *design* is wrong.
+
+--------------------------------------------------------------------
+CLARIFYING QUESTIONS (ANSWER BEFORE PATCHING)
+--------------------------------------------------------------------
+Q1. REGISTRATION: Do you want to (a) re-run 03_register_plates.py with better
+    anchors for Draper/Common, or (b) manually override their centers to
+    match Hubble/JWST (e.g. Trapezium at ξ≈-110, η≈-84), or (c) accept the
+    current centers and add a "snap-to-common-target" transition phase?
+
+Q2. TRANSITION DURATION: The config.json has `"dissolve_s": 2.5` and
+    `"zoom_out_s": 8.0` but 04_render_video.py uses per-epoch `trans_s=1.5`.
+    Should transitions follow config.json (longer, with dedicated zoom-out
+    phase for Roman) or keep current per-epoch values?
+
+Q3. PHOTOMETRY: Should we implement a *global* photometric normalization?
+    Options: (a) Compute one master LUT from a reference plate (Hubble or
+    JWST) and apply to all; (b) Match each plate's histogram to Hubble's
+    in log-space; (c) Keep per-plate LUTs but add exposure compensation
+    keyframes at transitions.
+
+Q4. HUD SPEC: Is there a `labels.json` or design doc for the A9 HUD? The
+    current code implements a "legacy" boxed style. Need the exact text,
+    layout, timing, and animation spec for: object title, era dots, scale
+    bar, end card. Should the lower-third be unboxed text over gradient?
+
+Q5. SPIZTER CENTER: Spitzer's `center_xi_eta = (307, -544)` puts Orion Bar
+    at bottom edge. Should Spitzer's hold center be shifted to the Orion Bar
+    (ξ≈143, η≈-38) so the Spitzer→JWST transition is a zoom not a pan?
+
+Q6. ROMAN ZOOM-OUT: Config specifies 8s zoom-out. Should Roman's hold phase
+    be replaced by a continuous zoom from 880″→1140″ over 8s (or longer),
+    possibly extending into an end-card hold?
+
+--------------------------------------------------------------------
+TERMUX INSPECTION COMMANDS (RUN TO VERIFY)
+--------------------------------------------------------------------
+# 1. Verify registration centers vs EPOCHS centers
+python3 -c "
+import json, numpy as np
+with open('~/m42/registration.json') as f: reg=json.load(f)
+for pid in ['draper','common','hubble','spitzer','jwst','roman']:
+    rec=reg['plates'][pid]
+    print(f'{pid}: center_xi_eta={rec[\"center_xi_eta\"]} native={rec[\"native_arcsec_per_px\"]} tier={rec[\"tier\"]}')
+"
+
+# 2. Check what the EPOCHS centers actually are in the render script
+grep -A2 '"center"' ~/m42/04_render_video.py | head -20
+
+# 3. Verify transition sky-path for each boundary
+python3 -c "
+import json, math
+with open('~/m42/04_render_video.py') as f: exec(f.read().split('EPOCHS')[1].split(']')[0]+']')
+for i,ep in enumerate(EPOCHS):
+    nxt=EPOCHS[i+1] if i+1<len(EPOCHS) else None
+    if nxt:
+        dxi=nxt['center'][0]-ep['center'][0]
+        deta=nxt['center'][1]-ep['center'][1]
+        dfov=nxt['fov_start']-ep['fov_end']
+        print(f'{ep[\"id\"]}->{nxt[\"id\"]}: dξ={dxi:.1f} dη={deta:.1f} ΔFOV={dfov:.1f} trans_s={ep[\"trans_s\"]}')
+"
+
+# 4. Inspect LUT parameters per grade
+grep -A30 'def compute_photometry_lut' ~/m42/04_render_video.py | head -40
+
+# 5. Check HUD overlay construction
+grep -A50 'def prebuild_hud_overlays' ~/m42/04_render_video.py | head -60
+
+# 6. Verify config.json timeline parameters
+cat ~/m42/config.json | python3 -m json.tool
+
+# 7. Check if labels.json exists
+ls -la ~/m42/labels.json 2>/dev/null || echo 'labels.json NOT FOUND'
+
+# 8. Sample star positions on each plate (verify Theta2 Ori A visibility)
+python3 -c "
+import json, numpy as np
+with open('~/m42/registration.json') as f: reg=json.load(f)
+star_xi, star_eta = 143.626, -38.539
+for pid in ['draper','common','hubble','spitzer','jwst','roman']:
+    with open(f'~/m42/work/mip_{pid}/mip_meta.json') as f: m=json.load(f)
+    w,h=m['levels'][0]['w'],m['levels'][0]['h']
+    H=np.array(reg['plates'][pid]['H_pix2sky'])
+    H_inv=np.linalg.inv(H)
+    v=H_inv@np.array([star_xi,star_eta,1.0])
+    v=v[:2]/v[2]
+    print(f'{pid}: Theta2 Ori A at ({v[0]:.1f},{v[1]:.1f}) px  in_frame={0<=v[0]<w and 0<=v[1]<h}  img=({w}x{h})')
+"
+
+# 9. Quick frame dump at key timestamps to inspect transitions
+# (run after any patch, before full render)
+# python ~/m42/04_render_video.py --preview  (renders 540p30 to /sdcard/Download)
+
+# 10. Verify rendered MP4 frame timing and decode integrity
+ffprobe -v error -select_streams v:0 -show_entries frame=pts_time,pict_type -of csv=p=0 /sdcard/Movies/M42_Through_Time_1080p60.mp4 | head -5
+ffmpeg -v error -i /sdcard/Movies/M42_Through_Time_1080p60.mp4 -f null - 2>&1
+
+--------------------------------------------------------------------
+RECOMMENDED MINIMAL PATCH SEQUENCE (AFTER ANSWERS)
+--------------------------------------------------------------------
+1. Fix Draper/Common centers in EPOCHS (or regenerate registration.json)
+2. Align transition durations with config.json (dissolve_s=2.5, zoom_out_s=8.0)
+3. Implement global photometric normalization (match all plates to Hubble LUT)
+4. Rewrite prebuild_hud_overlays() per A9 spec (read labels.json)
+5. Add Spitzer hold-center override to Orion Bar if Q5=yes
+6. Replace Roman hold with continuous zoom-out per config.json
+7. Add exposure cross-fade keyframes at transitions to eliminate dark dip
+
+--------------------------------------------------------------------
+END OF REPORT

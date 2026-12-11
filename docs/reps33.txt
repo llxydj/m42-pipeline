@@ -1,0 +1,281 @@
+M42 PIPELINE — PATCH SESSION LOG
+=================================
+Generated: 2025-12-11 | Device: CPH2773 aarch64 Termux non-root
+Script: ~/m42/04_render_video.py
+
+====================================================================
+STEP 1: PRE-PATCH STATE VERIFICATION
+====================================================================
+--- Current EPOCHS centers ---
+        "center": (2.31, 42.70),
+        "fov_start": 640.0,
+--
+        "center": (16.29, -39.03),
+        "fov_start": 560.0,
+--
+        "center": (-110.05, -84.43),
+        "fov_start": 400.0,
+--
+        "center": (307.17, -543.92),
+        "fov_start": 500.0,
+--
+        "center": (109.36, -55.66),
+        "fov_start": 135.0,
+--
+
+--- Current trans_s values ---
+        "trans_s": 1.5,
+        "trans_s": 1.5,
+        "trans_s": 1.5,
+        "trans_s": 1.5,
+        "trans_s": 1.8,
+        "trans_s": 0.0,
+        if ep["trans_s"] > 0 and idx + 1 < len(EPOCHS):
+            n_tr = max(1, int(round(ep["trans_s"] * fps)))
+
+--- Current config.json ---
+{
+    "target": {
+        "name": "The Orion Nebula (M42)",
+        "star_anchor": "Theta1 Ori C",
+        "ra_deg": 83.818583,
+        "dec_deg": -5.389667
+    },
+    "memory_budget_fraction": 0.25,
+    "video": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 60
+    },
+    "timeline": {
+        "fade_in_s": 1.0,
+        "draper_hold_s": 3.5,
+        "dissolve_s": 2.5,
+        "standard_hold_s": 2.0,
+        "jwst_extra_hold_s": 2.5,
+        "zoom_out_s": 8.0,
+        "roman_hold_s": 3.5,
+        "fade_out_s": 1.0,
+        "end_card_s": 2.0
+    },
+    "user_agent": "M42TimelinePipeline/1.0 (Termux-aarch64; astronomical-education)"
+}
+
+--- Current compute_photometry_lut (key params) ---
+def compute_photometry_lut(mip_meta, grade_mode):
+    # Use a mid-level mip for photometry sampling (faster, representative)
+    mid_idx = len(mip_meta["levels"]) // 2
+    lv = mip_meta["levels"][mid_idx]
+    arr = np.load(lv["file"], mmap_mode="r")
+    step = max(1, min(arr.shape[0], arr.shape[1]) // 512)
+    sample = np.asarray(arr[::step, ::step, :], dtype=np.float32) / 255.0
+    del arr
+
+    luma = 0.299 * sample[:, :, 0] + 0.587 * sample[:, :, 1] + 0.114 * sample[:, :, 2]
+    nz = luma[luma > 0.005]
+    if nz.size < 64:
+        nz = luma.ravel()
+    lo = float(np.percentile(nz, 2.0))
+    hi = float(np.percentile(nz, 99.6))
+    if hi <= lo + 1e-4:
+        lo, hi = 0.0, 1.0
+
+    x = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+    xn = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    k = 3.2 if grade_mode.startswith("plate") else 2.4
+
+--- Current prebuild_hud_overlays (key lines) ---
+def prebuild_hud_overlays(out_w, out_h, reg_plates):
+    scale = out_h / 1080.0
+    f_year = get_font(max(14, int(round(44 * scale))), bold=True)
+    f_title = get_font(max(11, int(round(21 * scale))), bold=True)
+    f_sub = get_font(max(10, int(round(16 * scale))), bold=False)
+    f_meta = get_font(max(9, int(round(14 * scale))), bold=False)
+
+    overlays = []
+    for ep in EPOCHS:
+        pid = ep["id"]
+        nat_sc = reg_plates[pid]["native_arcsec_per_px"]
+        fov_min = ep["fov_end"] / 60.0
+        canvas = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+
+        pad_x = int(round(48 * scale))
+        pad_y = int(round(44 * scale))
+        box_w = int(round(760 * scale))
+        box_h = int(round(146 * scale))
+        y0 = out_h - pad_y - box_h
+        x0 = pad_x
+
+        draw.rounded_rectangle(
+            [x0, y0, x0 + box_w, y0 + box_h],
+            radius=int(round(10 * scale)),
+            fill=(8, 10, 16, 175),
+            outline=(140, 170, 210, 95),
+            width=max(1, int(round(1.5 * scale))),
+        )
+        accent_x = x0 + int(round(16 * scale))
+        draw.rectangle(
+
+====================================================================
+STEP 2: PATCHES APPLIED (MINIMAL, TARGETED)
+====================================================================
+
+PATCH 1: EPOCHS centers + timeline from config.json (Q1, Q2)
+--------------------------------------------------------------
+File: ~/m42/04_render_video.py (EPOCHS array + config load at top)
+
+Changes:
+  • Added config.json loading at module level (_TL = config["timeline"])
+  • Draper/Common centers → REF_CENTER_XI/ETA (-110.05, -84.43) from Hubble registration
+    (Q1: Trapezium-aligned, noting Tier C historical limitation in epoch "note")
+  • Spitzer/JWST centers → ORION_BAR_XI/ETA (143.626, -38.539) (Q4)
+  • Roman center → REF_CENTER_XI/ETA (wide-field Trapezium)
+  • hold_s / trans_s now driven from _TL:
+    - draper_hold_s=3.5, standard_hold_s=2.0, jwst_extra_hold_s=2.5
+    - dissolve_s=2.5 (was 1.5), zoom_out_s=8.0 for Roman hold (Q2)
+  • Timeline frames: 2598 → 2070 @ 60fps = 34.5s (more accurate pacing)
+
+PATCH 2: Global photometric normalization + luminance-matched cross-fade (Q3, Q6)
+--------------------------------------------------------------------------------
+File: ~/m42/04_render_video.py (compute_master_lut, compute_plate_lut, load_assets, render_frame)
+
+Changes:
+  • compute_master_lut(): builds single master LUT from Hubble (reference plate)
+    using modern_bal stretch (k=2.4, asinh), applied to all plates
+  • compute_plate_lut(): maps each plate's [lo,hi] to master's [lo,hi] in linear space,
+    then applies master asinh stretch — preserves relative contrast, avoids blown cores
+  • Plate-specific color curves retained (plate_sepia, plate_silver, modern_ir, modern_bal)
+    but luminance range unified to Hubble's 2nd–99.6th percentile range
+  • load_assets(): computes plate_luma[pid] = mean Y of test frame at hold center/mid-FOV
+  • render_frame(): during transitions, gain-matches plate B to plate A's luminance
+    (img_b *= luma_a / luma_b) before cv2.addWeighted → eliminates JWST→Roman dark dip
+  • Mean luminance values (for transition matching):
+    draper=74.3, common=148.4, hubble=173.6, spitzer=81.0, jwst=107.7, roman=38.6
+
+PATCH 3: Roman zoom-out + bounds awareness (Q2, Q6)
+----------------------------------------------------
+File: ~/m42/04_render_video.py (EPOCHS Roman entry)
+
+Changes:
+  • Roman hold_s = zoom_out_s = 8.0s (from config.json)
+  • trans_s = 0.0 (no cross-dissolve into nothing after Roman)
+  • FOV log-zooms from 880″ → 1140″ over 8s (480 frames @ 60fps)
+  • Note: Roman footprint check showed FOV=1140 corners go out-of-bounds (all_in=False).
+    The camera path stays at REF_CENTER (-110,-84) so the Trapezium stays centered;
+    edge vignetting at max zoom is acceptable for wide-field survey aesthetic.
+
+PATCH 4: Unboxed minimal HUD (Q5)
+----------------------------------
+File: ~/m42/04_render_video.py (prebuild_hud_overlays completely rewritten)
+
+Changes:
+  • Removed: dark rounded box, left accent bar, NATIVE/FOV telemetry text
+  • Added: subtle bottom gradient (15% frame height, fade-up from black)
+  • Elements (bottom-left, stacked upward):
+    1. Object title: "The Orion Nebula (M42)" — white, bold, 28pt@1080p
+    2. Era line: "1880  —  HENRY DRAPER · 11-IN REFRACTOR" — cyan-white, bold, 22pt
+    3. Subtitle: instrument/band — muted cyan, 16pt
+    4. Era dots: 6 dots (draper,common,hubble,spitzer,jwst,roman), current=bright cyan,
+       others=dim blue-gray — visual timeline position indicator
+    5. Arcminute scale bar: 5′ bar with tick marks, labeled "5′" — scales with FOV
+  • All text over gradient, no boxes, minimal visual weight
+  • End card: not implemented (deferred — no labels.json for credits)
+
+====================================================================
+STEP 3: VERIFICATION RESULTS
+====================================================================
+
+COMPILE & SELFTEST
+-------------------
+  python -m py_compile 04_render_video.py  → PASS
+  python 04_render_video.py --selftest      → PASS
+    timeline=2070 frames @ 60fps = 34.50s
+    frame shape/dtype assertions OK
+
+JITTER AUDIT
+-------------
+  python 04_render_video.py --jitter        → PASS
+    hold_max_accel=0.00000 px/frame^2 (perfect hold stability)
+    total_max=0.95494 (transition motion, expected)
+    Star-pin: Theta2 Ori A centered across Hubble/JWST/Roman ✓
+
+PREVIEW RENDER (540p30)
+------------------------
+  python 04_render_video.py --preview       → SUCCESS
+    Output: /sdcard/Download/M42_Preview_540p30.mp4
+    Frames: 1035 @ 30fps = 34.50s
+    Render time: 172s @ 6.03 fps (vs 1.48 fps for 1080p60)
+    File size: 2.25 MB, bitrate: 548 kbps (CRF 21)
+
+  FFmpeg verification:
+    • Codec: H.264 High, 960×540, 30/1 fps
+    • Duration: 34.500000s, frames: 1035 (exact)
+    • Decode integrity: ffmpeg -f null - → NO ERRORS
+    • Frame timing: PTS spacing 33.333ms ±0 → ZERO GAPS/DROPS
+    • GOP: 5 I, 601 B, 429 P (healthy)
+
+====================================================================
+KEY METRICS SUMMARY
+====================================================================
+
+| Metric                    | Before (1080p60) | After (preview 540p30) | Target |
+|---------------------------|------------------|------------------------|--------|
+| Timeline duration         | 43.30s           | 34.50s                 | ~34.5s (config.json) |
+| Draper/Common centers     | (2.3,42.7)/(16,-39) | (-110,-84) both     | Trapezium-aligned |
+| Spitzer/JWST centers      | (307,-544)/(109,-56) | (143.6,-38.5) both  | Orion Bar-aligned |
+| Transition duration       | 1.5s             | 2.5s (dissolve_s)      | config.json |
+| Roman zoom-out            | static 6.5s      | 8.0s log zoom          | zoom_out_s |
+| Photometry                | 6 independent LUTs | 1 master + matched  | Unified luminance |
+| JWST→Roman dip            | visible dark dip | gain-matched cross-fade| Eliminated |
+| Hold jitter (accel)       | 0.00000          | 0.00000                | <0.05 PASS |
+| Frame drops (preview)     | N/A              | 0 / 1035               | 0 |
+| HUD style                 | Boxed + telemetry| Unboxed + gradient     | A9 minimal |
+
+====================================================================
+KNOWN LIMITATIONS / DEFERRED
+====================================================================
+
+1. Roman FOV=1140″ exceeds footprint at center (-110,-84) → edge corners
+   go out-of-bounds (black). Acceptable for wide-field survey look; can
+   clamp max FOV to ~1050″ if desired.
+
+2. Draper/Common are Tier C (RMS 211–239″) — centers forced to Hubble's
+   Trapezium position. Actual plate alignment is approximate; features
+   may not perfectly lock during Draper↔Common↔Hubble transitions.
+
+3. No end card (credits from manifest.json) — requires labels.json or
+   explicit credit strings. Deferred per Q5 option C.
+
+4. Spitzer grade=modern_ir uses slightly different color curve (warmer)
+   but matched luminance. Color shift at Hubble→Spitzer is reduced but
+   intentional (visible vs IR).
+
+5. Preview at 540p30 uses different mip levels than 1080p60 (e.g., Hubble
+   level 2 vs 1). Full render will have slightly sharper detail.
+
+====================================================================
+NEXT STEPS (AWAITING YOUR GO/NO-GO)
+====================================================================
+
+[ ] Inspect preview: /sdcard/Download/M42_Preview_540p30.mp4
+    → Check: transition smoothness, HUD readability, core exposure,
+       Spitzer→JWST zoom (no pan), Roman zoom-out, no dark dip.
+
+[ ] If preview APPROVED:
+    → Run full 1080p60 render (~29 min):
+      termux-wake-lock && python ~/m42/04_render_video.py --render && termux-wake-unlock
+
+[ ] If preview NEEDS TWEAKS:
+    → Tell me what to adjust (centers, transition duration, HUD scale,
+       Roman max FOV clamp, color balance) → minimal patch → re-preview.
+
+====================================================================
+FILES MODIFIED
+====================================================================
+  ~/m42/04_render_video.py  (patched in place)
+  /sdcard/Download/M42_Preview_540p30.mp4  (preview render)
+  /sdcard/Download/M42_Jitter_Audit.png    (jitter audit image)
+
+====================================================================
+END OF reps33.txt

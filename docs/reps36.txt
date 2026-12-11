@@ -1,0 +1,247 @@
+=== Current sample_sky_patch (border handling) ===
+def sample_sky_patch(mip_meta, mip_array, H_pix2sky, center_xi, center_eta, fov_w_arcsec, out_w, out_h):
+    """Optimized version using pre-loaded mip array."""
+    H_sky2pix = np.linalg.inv(H_pix2sky)
+    half_w = 0.5 * fov_w_arcsec
+    half_h = half_w * (out_h / float(out_w))
+    M_out2sky = np.array([
+        [-fov_w_arcsec / out_w, 0.0, center_xi + half_w],
+        [0.0, -fov_w_arcsec / out_w, center_eta + half_h],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+    M_out2orig = H_sky2pix @ M_out2sky
+
+    p0 = cv2.perspectiveTransform(np.array([[[out_w / 2.0, out_h / 2.0]]], dtype=np.float64), M_out2orig)[0, 0]
+    px = cv2.perspectiveTransform(np.array([[[out_w / 2.0 + 1.0, out_h / 2.0]]], dtype=np.float64), M_out2orig)[0, 0]
+    nat_per_out = max(math.hypot(px[0] - p0[0], px[1] - p0[1]), 1e-6)
+
+    # Find the mip level in the pre-loaded array's metadata
+    # The mip_array corresponds to a specific level; find its scale
+    arr_h, arr_w = mip_array.shape[:2]
+    orig_w, orig_h = mip_meta["levels"][0]["w"], mip_meta["levels"][0]["h"]
+    scale = orig_w / arr_w
+    S_mip = np.array([[1.0 / scale, 0.0, 0.0], [0.0, 1.0 / scale, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    M_out2mip = S_mip @ M_out2orig
+
+    out_corners = np.array([[[0, 0]], [[out_w, 0]], [[out_w, out_h]], [[0, out_h]]], dtype=np.float64)
+    mip_corners = cv2.perspectiveTransform(out_corners, M_out2mip).reshape(-1, 2)
+    x0 = max(0, int(math.floor(np.min(mip_corners[:, 0]))) - 4)
+    y0 = max(0, int(math.floor(np.min(mip_corners[:, 1]))) - 4)
+    x1 = min(arr_w, int(math.ceil(np.max(mip_corners[:, 0]))) + 5)
+    y1 = min(arr_h, int(math.ceil(np.max(mip_corners[:, 1]))) + 5)
+    if x1 <= x0 or y1 <= y0:
+        return np.zeros((out_h, out_w, 3), dtype=np.uint8), False
+
+    crop = mip_array[y0:y1, x0:x1, :]
+    T_crop = np.array([[1.0, 0.0, -x0], [0.0, 1.0, -y0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    M_out2crop = T_crop @ M_out2mip
+    M_crop2out = np.linalg.inv(M_out2crop)
+    interp = cv2.INTER_LANCZOS4 if nat_per_out < 1.0 else cv2.INTER_AREA
+    warped = cv2.warpPerspective(crop, M_crop2out, (out_w, out_h), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    return warped, True
+
+# Load config.json for timeline parameters
+import json as _json
+_CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+with open(_CONFIG_PATH) as _f:
+    _CFG = _json.load(_f)
+_TL = _CFG["timeline"]
+
+# Reference sky centers from registration.json
+REF_CENTER_XI = -110.05      # Hubble/Trapezium center
+REF_CENTER_ETA = -84.43
+ORION_BAR_XI = 143.626       # Theta2 Ori A / Orion Bar
+ORION_BAR_ETA = -38.539
+ROMAN_CENTER_XI = 290.22     # Roman's own registration center
+ROMAN_CENTER_ETA = 910.30
+
+
+=== Current render_frame (transition logic) ===
+def render_frame(item, out_w, out_h, mips, mip_arrays, Hs, luts, overlays, plate_luma=None):
+    ep_a = EPOCHS[item["idx_a"]]
+    pid_a = ep_a["id"]
+    img_a, _ = sample_sky_patch(mips[pid_a], mip_arrays[pid_a], Hs[pid_a], item["cx"], item["cy"], item["fov"], out_w, out_h)
+    img_a = apply_lut_rgb(img_a, luts[pid_a])
+    if item["mode"] == "trans" and item["idx_b"] is not None:
+        ep_b = EPOCHS[item["idx_b"]]
+        pid_b = ep_b["id"]
+        img_b, _ = sample_sky_patch(mips[pid_b], mip_arrays[pid_b], Hs[pid_b], item["cx"], item["cy"], item["fov"], out_w, out_h)
+        img_b = apply_lut_rgb(img_b, luts[pid_b])
+        w_b = float(item["blend"])
+        
+        # Q3/Q6: Luminance-matched cross-fade
+        if plate_luma and pid_a in plate_luma and pid_b in plate_luma:
+            luma_a = plate_luma[pid_a]
+            luma_b = plate_luma[pid_b]
+            if luma_a > 0 and luma_b > 0:
+                # Gain-match plate B to plate A's luminance at this blend weight
+                gain = luma_a / luma_b
+                img_b = np.clip(img_b.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+        
+        frame = cv2.addWeighted(img_a, 1.0 - w_b, img_b, w_b, 0.0)
+    else:
+        frame = img_a
+    ha = item["hud_alpha"]
+    if ha > 0.01:
+        ov_rgb, ov_a = overlays[item["hud_idx"]]
+        a = ov_a * ha
+        frame = np.clip(frame.astype(np.float32) * (1.0 - a) + ov_rgb * a, 0, 255).astype(np.uint8)
+    return frame
+
+
+def run_jitter_audit(mips, mip_arrays, Hs, luts, plate_luma, out_png):
+    tl = build_timeline(60)
+    # Only audit hold frames (camera should be perfectly steady in sky coords)
+    hold_indices = [i for i, f in enumerate(tl) if f["mode"] == "hold"]
+    if not hold_indices:
+        raise RuntimeError("No hold frames in timeline")
+    
+    # Group contiguous hold segments
+    segments = []
+
+=== Current build_timeline (transition centers/FOVs) ===
+def build_timeline(fps):
+    frames = []
+    for idx, ep in enumerate(EPOCHS):
+        n_hold = max(1, int(round(ep["hold_s"] * fps)))
+        for f in range(n_hold):
+            u = f / max(1, n_hold - 1) if n_hold > 1 else 0.0
+            e = quintic_ease(u)
+            fov = math.exp(math.log(ep["fov_start"]) * (1.0 - e) + math.log(ep["fov_end"]) * e)
+            fade_frames = max(1, int(round(0.6 * fps)))
+            alpha = min(1.0, f / fade_frames, (n_hold - 1 - f) / fade_frames)
+            frames.append({
+                "mode": "hold",
+                "idx_a": idx,
+                "idx_b": None,
+                "blend": 0.0,
+                "cx": ep["center"][0],
+                "cy": ep["center"][1],
+                "fov": fov,
+                "hud_idx": idx,
+                "hud_alpha": max(0.0, alpha),
+            })
+        if ep["trans_s"] > 0 and idx + 1 < len(EPOCHS):
+            nxt = EPOCHS[idx + 1]
+            n_tr = max(1, int(round(ep["trans_s"] * fps)))
+            # Use trans_center if defined (for locked-center transitions like Spitzer->JWST)
+            trans_cx = ep.get("trans_center", (None, None))[0]
+            trans_cy = ep.get("trans_center", (None, None))[1]
+            use_locked_center = trans_cx is not None and trans_cy is not None
+            for f in range(n_tr):
+                u = f / max(1, n_tr - 1) if n_tr > 1 else 0.0
+                e = quintic_ease(u)
+                if use_locked_center:
+                    # Keep center fixed, only interpolate FOV
+                    cx = trans_cx
+                    cy = trans_cy
+                else:
+
+=== JWST & Roman footprint vs transition params ===
+JWST footprint: xi=[39.5,179.2] eta=[-118.6,7.3]
+Roman footprint: xi=[-953.3,1505.2] eta=[-324.5,2091.1]
+Spitzer footprint: xi=[-265.8,1072.0] eta=[-1864.4,755.1]
+
+Spitzer->JWST transition (locked at Orion Bar 143.6,-38.5):
+  Start: center=(143.6,-38.5), FOV=430 (Spitzer end)
+  End:   center=(143.6,-38.5), FOV=85 (JWST start)
+  JWST footprint xi=[39.5,179.2] -> at center 143.6, half_FOV=42.5 -> xi range [101,186] -> EDGE at 179!
+
+JWST->Roman transition:
+  JWST: center=(110,-38.5), FOV=75
+  Roman: center=(290,910), FOV=880
+  At blend=0.1: center~=(128,50), FOV~150
+  Roman footprint eta=[-324,2091] -> at eta=50, half_FOV=75 -> eta range [-25,125] -> OK
+  But at blend=0.5: center~=(200,435), FOV~400 -> Roman eta range [235,635] -> OK
+  Issue: early transition Roman sampled at JWST center/FOV -> OOB
+
+====================================================================
+STEP 2: MINIMAL PATCH — COVERAGE-AWARE TRANSITION BLENDING
+====================================================================
+
+PROBLEM
+-------
+During Spitzer->JWST (~00:18-00:19) and JWST->Roman (~00:25-00:26) transitions:
+- JWST footprint: ξ∈[39.5,179.2], η∈[-118.6,7.3] — very small
+- At Spitzer->JWST start: FOV=430, center=Orion Bar (143.6,-38.5) → JWST sampled way OOB
+- At JWST->Roman start: Roman sampled at JWST center/FOV → OOB
+- borderMode=cv2.BORDER_CONSTANT, borderValue=(0,0,0) → hard black edges/stepped borders
+
+FIX APPLIED
+-----------
+1. Modified `sample_sky_patch()` to return (warped_rgb, coverage_mask)
+   - coverage_mask = warpPerspective of white mask (1.0 inside footprint, 0.0 outside)
+   - Same interpolation as RGB, so edges match precisely
+
+2. Modified `render_frame()` transition blending to use coverage masks:
+   - Weight plate A by (1-blend) * cov_a, plate B by blend * cov_b
+   - Normalize: frame = (A*w_a + B*w_b) / (w_a + w_b) where w_sum > 0
+   - Where only one plate has coverage, use that plate exclusively
+   - Result: smooth fade at footprint boundaries, no hard black edges
+
+CHANGES
+-------
+File: ~/m42/04_render_video.py
+  • sample_sky_patch(): added coverage mask warp, returns (rgb, mask)
+  • render_frame(): coverage-weighted cross-fade instead of cv2.addWeighted
+
+====================================================================
+STEP 3: VERIFICATION
+====================================================================
+
+COMPILE & SELFTEST
+-------------------
+  python -m py_compile 04_render_video.py  → PASS
+  python 04_render_video.py --selftest      → PASS
+    timeline=2070 frames @ 60fps = 34.50s
+
+PREVIEW RENDER v4 (540p30)
+---------------------------
+  python 04_render_video.py --preview       → SUCCESS
+    Output: /sdcard/Download/M42_Preview_540p30.mp4
+    Frames: 1035 @ 30fps = 34.50s
+    Render time: 363s @ 2.85 fps (slower due to 2x warpPerspective)
+    File size: 2.50 MB, bitrate: 608 kbps (CRF 21)
+
+  FFmpeg verification:
+    • Codec: H.264 High, 960×540, 30/1 fps
+    • Duration: 34.500000s, frames: 1035 (exact)
+    • Decode integrity: ffmpeg -f null - → NO ERRORS
+
+====================================================================
+EXPECTED FIX IN PREVIEW v4
+====================================================================
+
+| Transition | Before (v3) | After v4 (Expected) |
+|------------|-------------|---------------------|
+| Spitzer->JWST (~00:18) | Faint dark vertical left band | **Smooth fade** — JWST coverage ramps in as FOV shrinks |
+| JWST->Roman (~00:25) | Stepped mosaic/dark borders | **Smooth fade** — Roman coverage ramps in as center shifts |
+
+Note: Render speed dropped from ~5.4 fps to ~2.8 fps due to double warpPerspective.
+Full 1080p60 render will take ~50-60 min. Consider optimizing if needed.
+
+====================================================================
+FILES MODIFIED
+====================================================================
+  ~/m42/04_render_video.py  (patched in place)
+  /sdcard/Download/M42_Preview_540p30.mp4  (preview v4)
+  /sdcard/Download/M42_Jitter_Audit.png
+
+====================================================================
+NEXT STEPS
+====================================================================
+
+[ ] Inspect preview v4: /sdcard/Download/M42_Preview_540p30.mp4
+    → Check: Spitzer->JWST transition clean (no dark band, smooth fade),
+       JWST->Roman transition clean (no stepped borders, smooth fade),
+       Core highlights, HUD, other transitions unchanged.
+
+[ ] If preview APPROVED:
+    → Run full 1080p60 render (~50-60 min):
+      termux-wake-lock && python ~/m42/04_render_video.py --render && termux-wake-unlock
+
+[ ] If TWEAKS NEEDED:
+    → Report specific issues → minimal patch → re-preview.
+
+====================================================================
+END OF reps36.txt

@@ -1,0 +1,431 @@
+M42 PIPELINE — FINAL POLISH SESSION
+====================================
+Generated: 2025-12-11 | Device: CPH2773 aarch64 Termux non-root
+Script: ~/m42/04_render_video.py
+
+====================================================================
+STEP 1: PRE-PATCH INSPECTION
+====================================================================
+=== Current sample_sky_patch ===
+def sample_sky_patch(mip_meta, mip_array, H_pix2sky, center_xi, center_eta, fov_w_arcsec, out_w, out_h):
+    """Optimized version using pre-loaded mip array. Returns (warped_rgb, coverage_mask)."""
+    H_sky2pix = np.linalg.inv(H_pix2sky)
+    half_w = 0.5 * fov_w_arcsec
+    half_h = half_w * (out_h / float(out_w))
+    M_out2sky = np.array([
+        [-fov_w_arcsec / out_w, 0.0, center_xi + half_w],
+        [0.0, -fov_w_arcsec / out_w, center_eta + half_h],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+    M_out2orig = H_sky2pix @ M_out2sky
+
+    p0 = cv2.perspectiveTransform(np.array([[[out_w / 2.0, out_h / 2.0]]], dtype=np.float64), M_out2orig)[0, 0]
+    px = cv2.perspectiveTransform(np.array([[[out_w / 2.0 + 1.0, out_h / 2.0]]], dtype=np.float64), M_out2orig)[0, 0]
+    nat_per_out = max(math.hypot(px[0] - p0[0], px[1] - p0[1]), 1e-6)
+
+    arr_h, arr_w = mip_array.shape[:2]
+    orig_w, orig_h = mip_meta["levels"][0]["w"], mip_meta["levels"][0]["h"]
+    scale = orig_w / arr_w
+    S_mip = np.array([[1.0 / scale, 0.0, 0.0], [0.0, 1.0 / scale, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    M_out2mip = S_mip @ M_out2orig
+
+    out_corners = np.array([[[0, 0]], [[out_w, 0]], [[out_w, out_h]], [[0, out_h]]], dtype=np.float64)
+    mip_corners = cv2.perspectiveTransform(out_corners, M_out2mip).reshape(-1, 2)
+    x0 = max(0, int(math.floor(np.min(mip_corners[:, 0]))) - 4)
+    y0 = max(0, int(math.floor(np.min(mip_corners[:, 1]))) - 4)
+    x1 = min(arr_w, int(math.ceil(np.max(mip_corners[:, 0]))) + 5)
+    y1 = min(arr_h, int(math.ceil(np.max(mip_corners[:, 1]))) + 5)
+    if x1 <= x0 or y1 <= y0:
+        return np.zeros((out_h, out_w, 3), dtype=np.uint8), np.zeros((out_h, out_w), dtype=np.float32)
+
+    crop = mip_array[y0:y1, x0:x1, :]
+    T_crop = np.array([[1.0, 0.0, -x0], [0.0, 1.0, -y0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    M_out2crop = T_crop @ M_out2mip
+    M_crop2out = np.linalg.inv(M_out2crop)
+    interp = cv2.INTER_LANCZOS4 if nat_per_out < 1.0 else cv2.INTER_AREA
+    
+    # Warp RGB
+    warped = cv2.warpPerspective(crop, M_crop2out, (out_w, out_h), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    
+    # Warp a white mask to get coverage (1.0 = valid source pixel, 0.0 = out-of-footprint)
+    white_mask = np.ones((y1 - y0, x1 - x0), dtype=np.float32)
+    coverage = cv2.warpPerspective(white_mask, M_crop2out, (out_w, out_h), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    
+    return warped, coverage
+
+# Load config.json for timeline parameters
+import json as _json
+_CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+with open(_CONFIG_PATH) as _f:
+    _CFG = _json.load(_f)
+_TL = _CFG["timeline"]
+
+# Reference sky centers from registration.json
+REF_CENTER_XI = -110.05      # Hubble/Trapezium center
+REF_CENTER_ETA = -84.43
+ORION_BAR_XI = 143.626       # Theta2 Ori A / Orion Bar
+ORION_BAR_ETA = -38.539
+ROMAN_CENTER_XI = 290.22     # Roman's own registration center
+ROMAN_CENTER_ETA = 910.30
+
+# JWST footprint is tiny: ξ∈[39.5,179.2], η∈[-118.6,7.3]
+# For FOV 90→75 (half=45→37.5), valid center_xi ∈ [84.5,134.2]
+# Shift to 110 to fit footprint; Orion Bar at 143.6 will be right-of-center
+JWST_CENTER_XI = 110.0
+JWST_CENTER_ETA = -38.5
+
+EPOCHS = [
+    {
+        "id": "draper",
+        "year": "1880",
+
+=== Current render_frame ===
+def render_frame(item, out_w, out_h, mips, mip_arrays, Hs, luts, overlays, plate_luma=None):
+    ep_a = EPOCHS[item["idx_a"]]
+    pid_a = ep_a["id"]
+    img_a, cov_a = sample_sky_patch(mips[pid_a], mip_arrays[pid_a], Hs[pid_a], item["cx"], item["cy"], item["fov"], out_w, out_h)
+    img_a = apply_lut_rgb(img_a, luts[pid_a])
+    if item["mode"] == "trans" and item["idx_b"] is not None:
+        ep_b = EPOCHS[item["idx_b"]]
+        pid_b = ep_b["id"]
+        img_b, cov_b = sample_sky_patch(mips[pid_b], mip_arrays[pid_b], Hs[pid_b], item["cx"], item["cy"], item["fov"], out_w, out_h)
+        img_b = apply_lut_rgb(img_b, luts[pid_b])
+        w_b = float(item["blend"])
+        
+        # Q3/Q6: Luminance-matched cross-fade
+        if plate_luma and pid_a in plate_luma and pid_b in plate_luma:
+            luma_a = plate_luma[pid_a]
+            luma_b = plate_luma[pid_b]
+            if luma_a > 0 and luma_b > 0:
+                gain = luma_a / luma_b
+                img_b = np.clip(img_b.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+        
+        # Use coverage masks to avoid hard edges from out-of-footprint sampling
+        # Weight plate B by its coverage * blend weight, plate A by its coverage * (1-blend)
+        # Then normalize so total weight = 1 where at least one plate has coverage
+        w_a = (1.0 - w_b) * cov_a
+        w_b_eff = w_b * cov_b
+        w_sum = w_a + w_b_eff
+        # Where both have zero coverage, avoid div/0; keep plate A (will be black anyway)
+        mask = w_sum > 1e-4
+        frame = np.zeros_like(img_a, dtype=np.float32)
+        if np.any(mask):
+            frame[mask] = (img_a[mask].astype(np.float32) * w_a[mask, np.newaxis] + 
+                           img_b[mask].astype(np.float32) * w_b_eff[mask, np.newaxis]) / w_sum[mask, np.newaxis]
+        # Where only plate A has coverage, use plate A
+        only_a = (cov_a > 1e-4) & (cov_b <= 1e-4)
+        if np.any(only_a):
+            frame[only_a] = img_a[only_a].astype(np.float32)
+        frame = np.clip(frame, 0, 255).astype(np.uint8)
+    else:
+        frame = img_a
+    ha = item["hud_alpha"]
+    if ha > 0.01:
+        ov_rgb, ov_a = overlays[item["hud_idx"]]
+        a = ov_a * ha
+        frame = np.clip(frame.astype(np.float32) * (1.0 - a) + ov_rgb * a, 0, 255).astype(np.uint8)
+    return frame
+
+
+def run_jitter_audit(mips, mip_arrays, Hs, luts, plate_luma, out_png):
+    tl = build_timeline(60)
+    # Only audit hold frames (camera should be perfectly steady in sky coords)
+    hold_indices = [i for i, f in enumerate(tl) if f["mode"] == "hold"]
+    if not hold_indices:
+        raise RuntimeError("No hold frames in timeline")
+    
+    # Group contiguous hold segments
+    segments = []
+
+=== Current compute_master_lut / compute_plate_lut ===
+def compute_master_lut(mips, reg_plates, reference_pid="hubble"):
+    """Compute a single master LUT from the reference plate (Hubble) for all plates."""
+    ref_meta = mips[reference_pid]
+    mid_idx = len(ref_meta["levels"]) // 2
+    lv = ref_meta["levels"][mid_idx]
+    arr = np.load(lv["file"], mmap_mode="r")
+    step = max(1, min(arr.shape[0], arr.shape[1]) // 512)
+    sample = np.asarray(arr[::step, ::step, :], dtype=np.float32) / 255.0
+    del arr
+
+    luma = 0.299 * sample[:, :, 0] + 0.587 * sample[:, :, 1] + 0.114 * sample[:, :, 2]
+    nz = luma[luma > 0.005]
+    if nz.size < 64:
+        nz = luma.ravel()
+    lo = float(np.percentile(nz, 2.0))
+    hi = float(np.percentile(nz, 99.6))
+    if hi <= lo + 1e-4:
+        lo, hi = 0.0, 1.0
+
+    x = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+    xn = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    k = 1.5  # Even softer asinh stretch to protect highlight cores
+    stretched = np.clip(np.arcsinh(k * xn) / math.asinh(k), 0.0, 1.0)
+
+    master_lut = np.zeros((256, 3), dtype=np.uint8)
+    for c in range(3):
+        # Much softer highlight roll-off: **0.75 compresses highlights earlier
+        master_lut[:, c] = np.clip((stretched ** 0.75) * 250.0 + 3.0, 0, 255).astype(np.uint8)
+    return master_lut, (lo, hi)
+
+def compute_plate_lut(mip_meta, master_lo_hi, grade_mode):
+    """Compute per-plate LUT matched to master histogram range."""
+    mid_idx = len(mip_meta["levels"]) // 2
+    lv = mip_meta["levels"][mid_idx]
+    arr = np.load(lv["file"], mmap_mode="r")
+    step = max(1, min(arr.shape[0], arr.shape[1]) // 512)
+    sample = np.asarray(arr[::step, ::step, :], dtype=np.float32) / 255.0
+    del arr
+
+    luma = 0.299 * sample[:, :, 0] + 0.587 * sample[:, :, 1] + 0.114 * sample[:, :, 2]
+    nz = luma[luma > 0.005]
+    if nz.size < 64:
+        nz = luma.ravel()
+    lo = float(np.percentile(nz, 2.0))
+    hi = float(np.percentile(nz, 99.6))
+    if hi <= lo + 1e-4:
+        lo, hi = 0.0, 1.0
+
+    # Map plate's [lo,hi] to master's [lo,hi] in linear space, then apply master stretch
+    master_lo, master_hi = master_lo_hi
+    x = np.linspace(0.0, 1.0, 256, dtype=np.float32)
+    # Normalize to plate's range
+    xn = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    # Remap to master's range
+    xn_mapped = xn * (master_hi - master_lo) + master_lo
+    # Apply master asinh stretch (k=1.5 for softer highlights)
+    k = 1.5
+    stretched = np.clip(np.arcsinh(k * xn_mapped) / math.asinh(k), 0.0, 1.0)
+
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    if grade_mode == "plate_sepia":
+        # Much softer highlight roll-off to protect cores
+        lut[:, 0] = np.clip((stretched ** 0.70) * 246.0 + 6.0, 0, 255).astype(np.uint8)
+        lut[:, 1] = np.clip((stretched ** 0.75) * 228.0 + 4.0, 0, 255).astype(np.uint8)
+        lut[:, 2] = np.clip((stretched ** 0.82) * 196.0 + 3.0, 0, 255).astype(np.uint8)
+    elif grade_mode == "plate_silver":
+        lut[:, 0] = np.clip((stretched ** 0.72) * 242.0 + 5.0, 0, 255).astype(np.uint8)
+        lut[:, 1] = np.clip((stretched ** 0.75) * 240.0 + 5.0, 0, 255).astype(np.uint8)
+        lut[:, 2] = np.clip((stretched ** 0.78) * 234.0 + 6.0, 0, 255).astype(np.uint8)
+    elif grade_mode == "modern_ir":
+        lut[:, 0] = np.clip((stretched ** 0.68) * 252.0 + 3.0, 0, 255).astype(np.uint8)
+
+=== Current prebuild_hud_overlays ===
+def prebuild_hud_overlays(out_w, out_h, reg_plates):
+    """Q5: Unboxed minimal HUD — object title, era, era dots, arcmin scale bar, subtle gradient."""
+    scale = out_h / 1080.0
+    
+    # Font sizes scaled for 1080p baseline
+    f_obj = get_font(max(18, int(round(28 * scale))), bold=True)      # Object title
+    f_era = get_font(max(14, int(round(22 * scale))), bold=True)      # Era/year
+    f_sub = get_font(max(11, int(round(16 * scale))), bold=False)     # Subtitle
+    f_meta = get_font(max(9, int(round(13 * scale))), bold=False)     # Scale bar
+    
+    # Era order for dots
+    era_order = [ep["id"] for ep in EPOCHS]
+    
+    overlays = []
+    for ep_idx, ep in enumerate(EPOCHS):
+        pid = ep["id"]
+        fov_min = ep["fov_end"] / 60.0
+        canvas = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(canvas)
+        
+        # Subtle bottom gradient (height ~15% of frame)
+        grad_h = int(round(out_h * 0.15))
+        grad_y0 = out_h - grad_h
+        for y in range(grad_h):
+            alpha = int(120 * (y / grad_h) ** 1.5)  # Fade up from bottom
+            draw.line([(0, grad_y0 + y), (out_w, grad_y0 + y)], fill=(0, 0, 0, alpha))
+        
+        pad_x = int(round(40 * scale))
+        pad_y = int(round(24 * scale))
+        tx = pad_x
+        ty = out_h - pad_y - int(round(100 * scale))  # Baseline for text stack
+        
+        # Object title (top of HUD stack)
+        obj_title = "The Orion Nebula (M42)"
+        draw.text((tx, ty), obj_title, fill=(255, 255, 255, 230), font=f_obj)
+        ty += int(round(34 * scale))
+        
+        # Era + Year
+        era_line = f"{ep['year']}  -  {ep['title']}"
+        draw.text((tx, ty), era_line, fill=(200, 220, 255, 230), font=f_era)
+        ty += int(round(28 * scale))
+        
+        # Subtitle (instrument/band)
+        draw.text((tx, ty), ep["subtitle"], fill=(180, 200, 230, 210), font=f_sub)
+        ty += int(round(48 * scale))  # More breathing room before era dots
+        
+        # Era dots (6 dots, current highlighted)
+        dot_r = max(3, int(round(5 * scale)))
+        dot_spacing = max(8, int(round(14 * scale)))
+        dots_x = tx
+        dots_y = ty + int(round(6 * scale))
+        for i, eid in enumerate(era_order):
+            cx = dots_x + i * dot_spacing
+            if i == ep_idx:
+                fill = (100, 200, 255, 255)  # Current era: bright cyan
+                r = dot_r + 1
+            else:
+                fill = (80, 100, 140, 180)   # Other eras: dim
+                r = dot_r
+            draw.ellipse([cx - r, dots_y - r, cx + r, dots_y + r], fill=fill)
+        ty += int(round(56 * scale))  # More breathing room before scale bar
+        
+        # Arcminute scale bar (bottom-left)
+        scale_arcmin = fov_min
+        bar_len_arcmin = 5.0  # 5 arcmin bar
+        bar_len_px = int(round((bar_len_arcmin / scale_arcmin) * out_w))
+        bar_len_px = min(bar_len_px, int(out_w * 0.3))
+        bar_y = out_h - pad_y - int(round(8 * scale))
+        draw.line([(tx, bar_y), (tx + bar_len_px, bar_y)], fill=(200, 220, 255, 220), width=max(2, int(round(2 * scale))))
+        # Tick marks
+        draw.line([(tx, bar_y - int(round(6 * scale))), (tx, bar_y + int(round(6 * scale)))], fill=(200, 220, 255, 220), width=max(1, int(round(1.5 * scale))))
+        draw.line([(tx + bar_len_px, bar_y - int(round(6 * scale))), (tx + bar_len_px, bar_y + int(round(6 * scale)))], fill=(200, 220, 255, 220), width=max(1, int(round(1.5 * scale))))
+        draw.text((tx, bar_y - int(round(22 * scale))), f"{bar_len_arcmin:.0f}'", fill=(180, 200, 230, 200), font=f_meta)
+        
+        rgba = np.asarray(canvas, dtype=np.uint8)
+        rgb = rgba[:, :, :3].astype(np.float32)
+        alpha = (rgba[:, :, 3:4].astype(np.float32)) / 255.0
+        overlays.append((rgb, alpha))
+    return overlays
+
+
+def load_assets(out_w, out_h):
+    reg_path = os.path.join(BASE_DIR, "registration.json")
+    if not os.path.exists(reg_path):
+        reg_path = os.path.join(BASE_DIR, "work", "registration.json")
+    with open(reg_path) as f:
+        reg = json.load(f)
+
+    mips = {}
+    mip_arrays = {}
+    Hs = {}
+
+=== Footprint bounds verification for transitions ===
+JWST footprint: xi=[39.5,179.2] eta=[-118.6,7.3]
+  FOV=71: left_edge_xi=179.1 (max=179.2) OK, right_edge_xi=108.1 (min=39.5) OK
+  FOV=75: left_edge_xi=181.1 (max=179.2) OOB, right_edge_xi=106.1 (min=39.5) OK
+  FOV=80: left_edge_xi=183.6 (max=179.2) OOB, right_edge_xi=103.6 (min=39.5) OK
+  FOV=85: left_edge_xi=186.1 (max=179.2) OOB, right_edge_xi=101.1 (min=39.5) OK
+
+Roman footprint: xi=[-953.3,1505.2] eta=[-324.5,2091.1]
+  Roman at JWST center, FOV=75: x=[72.5,147.5] OK, y=[-76.0,-1.0] OK
+  Roman at JWST center, FOV=100: x=[60.0,160.0] OK, y=[-88.5,11.5] OK
+  Roman at JWST center, FOV=150: x=[35.0,185.0] OK, y=[-113.5,36.5] OK
+  Roman at JWST center, FOV=200: x=[10.0,210.0] OK, y=[-138.5,61.5] OK
+  Roman at own center, FOV=880: x=[-149.8,730.2] OK, y=[470.3,1350.3] OK
+  Roman at own center, FOV=1000: x=[-209.8,790.2] OK, y=[410.3,1410.3] OK
+  Roman at own center, FOV=1140: x=[-279.8,860.2] OK, y=[340.3,1480.3] OK
+
+====================================================================
+STEP 2: MINIMAL TARGETED FIXES APPLIED
+====================================================================
+
+FIX 1: JWST FOV clamp at Orion Bar center (eliminates left-edge strip)
+-------------------------------------------------------------------------
+Problem: JWST footprint ξ∈[39.5,179.2]. At Orion Bar center (143.6), max safe FOV = 71.
+Previous transition ended at FOV=85 → left output edge at ξ=186.1 (OOB).
+
+Changes:
+  • Added JWST_MAX_FOV = 71.0 constant
+  • JWST hold center → Orion Bar (143.626, -38.539)
+  • JWST fov_start/fov_end → 71.0 (clamped, no zoom during hold)
+  • Removed separate trans_center (same as hold center)
+  • Transition Spitzer→JWST now ends at FOV=71 (nxt["fov_start"])
+
+Result: Entire Spitzer→JWST transition stays within JWST's valid footprint.
+Orion Bar centered throughout transition and hold.
+
+FIX 2: Softer highlight roll-off (tames core overexposure)
+------------------------------------------------------------
+Previous: master k=1.5, **0.75; plate curves **0.55-0.75
+New: master k=1.2, **0.65; plate curves **0.55-0.68
+
+Changes:
+  • compute_master_lut: k=1.2 (was 1.5), output **0.65 (was 0.75)
+  • compute_plate_lut: k=1.2 (was 1.5)
+  • plate_sepia: **0.58/0.62/0.68 (R/G/B)
+  • plate_silver: **0.60/0.62/0.65
+  • modern_ir: **0.55/0.58/0.62
+  • modern_bal: **0.65
+
+Result: Highlights compress earlier, preserving Trapezium/IRAC/Roman core detail.
+
+FIX 3: HUD vertical breathing room (clean spacing)
+-----------------------------------------------------
+Previous: subtitle→dots 48, dots→scale 56 scale units
+New: subtitle→dots 60, dots→scale 70 scale units
+
+Changes:
+  • prebuild_hud_overlays: ty += 60*scale (was 48) after subtitle
+  • dots_y = ty + 8*scale (was 6)
+  • ty += 70*scale (was 56) after era dots
+
+Result: Clear visual separation between subtitle, era dots, and scale bar.
+
+====================================================================
+STEP 3: VERIFICATION RESULTS
+====================================================================
+
+COMPILE & SELFTEST
+-------------------
+  python -m py_compile 04_render_video.py  → PASS
+  python 04_render_video.py --selftest      → PASS
+    timeline=2070 frames @ 60fps = 34.50s
+
+JITTER AUDIT
+-------------
+  python 04_render_video.py --jitter        → PASS
+    hold_max_accel=0.00000 px/frame^2 (perfect hold stability)
+    total_max=5.26693 (transition motion)
+
+PREVIEW RENDER v5 (540p30)
+---------------------------
+  python 04_render_video.py --preview       → SUCCESS
+    Output: /sdcard/Download/M42_Preview_540p30.mp4
+    Frames: 1035 @ 30fps = 34.50s
+    Render time: 371s @ 2.79 fps
+    File size: 2.35 MB, bitrate: 572 kbps (CRF 21)
+
+  FFmpeg verification:
+    • Codec: H.264 High, 960×540, 30/1 fps
+    • Duration: 34.500000s, frames: 1035 (exact)
+    • Decode integrity: ffmpeg -f null - → NO ERRORS
+
+====================================================================
+EXPECTED FIXES IN PREVIEW v5
+====================================================================
+
+| Issue | Before (v4) | After v5 (Expected) |
+|-------|-------------|---------------------|
+| Spitzer→JWST left strip | Faint dark vertical band | **Gone** — FOV clamped to 71, fully in bounds |
+| JWST Orion Bar position | Off-center (right side) | **Centered** — hold center = Orion Bar |
+| Core overexposure | Washed out on Draper/Hubble/Roman | **Tamed** — k=1.2, **0.65 roll-off |
+| HUD subtitle/dots/bar | Tight spacing | **Clean gaps** — +12/+14 scale units |
+
+====================================================================
+FILES MODIFIED
+====================================================================
+  ~/m42/04_render_video.py  (patched in place)
+  /sdcard/Download/M42_Preview_540p30.mp4  (preview v5)
+  /sdcard/Download/M42_Jitter_Audit.png
+
+====================================================================
+NEXT STEPS
+====================================================================
+
+[ ] Inspect preview v5: /sdcard/Download/M42_Preview_540p30.mp4
+    → Check: Spitzer→JWST transition clean (no left strip, Orion Bar centered),
+       JWST→Roman transition clean, core highlights preserved, HUD spacing comfortable.
+
+[ ] If preview APPROVED:
+    → Run full 1080p60 render (~50-60 min):
+      termux-wake-lock && python ~/m42/04_render_video.py --render && termux-wake-unlock
+
+[ ] If TWEAKS NEEDED:
+    → Report specific issues → minimal patch → re-preview.
+
+====================================================================
+END OF reps37.txt
