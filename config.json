@@ -1,0 +1,26 @@
+{
+  "target": {
+    "name": "The Orion Nebula (M42)",
+    "star_anchor": "Theta1 Ori C",
+    "ra_deg": 83.818583,
+    "dec_deg": -5.389667
+  },
+  "memory_budget_fraction": 0.25,
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  },
+  "timeline": {
+    "fade_in_s": 1.0,
+    "draper_hold_s": 3.5,
+    "dissolve_s": 2.5,
+    "standard_hold_s": 2.0,
+    "jwst_extra_hold_s": 2.5,
+    "zoom_out_s": 8.0,
+    "roman_hold_s": 3.5,
+    "fade_out_s": 1.0,
+    "end_card_s": 2.0
+  },
+  "user_agent": "M42TimelinePipeline/1.0 (Termux-aarch64; astronomical-education)"
+}

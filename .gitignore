@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Large data files (generated)
+work/mip_*/lvl*.npy
+work/bench_*.mp4
+work/thumbs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Termux specific
+*.tmp
+
+# IDE
+.vscode/
+.idea/

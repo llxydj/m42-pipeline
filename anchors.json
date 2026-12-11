@@ -1,0 +1,37 @@
+{
+  "_instructions": "Fill grid_x and grid_y from /sdcard/Download/anchor_draper.png and anchor_common.png (at least 2-4 stars each), then re-run 03_register_plates.py",
+  "draper": [
+    {
+      "star": "Theta1 Ori C",
+      "grid_x": 347.78,
+      "grid_y": 430.0
+    },
+    {
+      "star": "Theta2 Ori A",
+      "grid_x": 253.45,
+      "grid_y": 472.04
+    },
+    {
+      "star": "NU Ori",
+      "grid_x": 147.37,
+      "grid_y": 157.31
+    }
+  ],
+  "common": [
+    {
+      "star": "Theta1 Ori C",
+      "grid_x": 409.85,
+      "grid_y": 328.03
+    },
+    {
+      "star": "Theta2 Ori A",
+      "grid_x": 343.42,
+      "grid_y": 266.51
+    },
+    {
+      "star": "NU Ori",
+      "grid_x": 148.32,
+      "grid_y": 465.26
+    }
+  ]
+}
